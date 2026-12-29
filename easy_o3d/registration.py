@@ -558,6 +558,38 @@ class RANSAC(RegistrationInterface):
             return checker_list
         return self._checkers if self._checkers else list()
 
+    @staticmethod
+    def _match_features(source_feature: Feature,
+                        target_feature: Feature,
+                        mutual_filter: bool = True) -> o3d.utility.Vector2iVector:
+        """Derives point-pair correspondences from FPFH features by nearest-neighbour
+        matching in feature space.
+
+        The correspondence-based RANSAC variant expects a correspondence set rather
+        than features, so when none is supplied we build one from the (already
+        computed) FPFH features. With `mutual_filter` only mutual nearest neighbours
+        are kept, mirroring the feature-matching variant.
+
+        Returns:
+            The correspondence set as `open3d.utility.Vector2iVector` of index pairs.
+        """
+        source_data = np.asarray(source_feature.data).T  # shape (N, dim)
+        target_data = np.asarray(target_feature.data).T  # shape (M, dim)
+        target_tree = o3d.geometry.KDTreeFlann(target_feature)
+        source_tree = o3d.geometry.KDTreeFlann(source_feature) if mutual_filter else None
+        pairs = []
+        for i in range(source_data.shape[0]):
+            _, idx, _ = target_tree.search_knn_vector_xd(source_data[i], 1)
+            if len(idx) == 0:
+                continue
+            j = idx[0]
+            if mutual_filter:
+                _, back, _ = source_tree.search_knn_vector_xd(target_data[j], 1)
+                if len(back) == 0 or back[0] != i:
+                    continue
+            pairs.append((i, j))
+        return o3d.utility.Vector2iVector(np.asarray(pairs, dtype=np.int32).reshape(-1, 2))
+
     def run(self,
             source: InputTypes,
             target: InputTypes,
@@ -671,17 +703,37 @@ class RANSAC(RegistrationInterface):
         else:
             _target_feature = target_feature
 
-        # noinspection PyTypeChecker
-        result = self.algorithm(source=_source,
-                                target=_target,
-                                source_feature=_source_feature,
-                                target_feature=_target_feature,
-                                mutual_filter=kwargs.get("mutual_filter", True),
-                                max_correspondence_distance=self.max_correspondence_distance,
-                                estimation_method=self._estimation_method,
-                                ransac_n=kwargs.get("ransac_n", self.ransac_n),
-                                checkers=self._eval_checkers(**kwargs),
-                                criteria=self.criteria)
+        # The correspondence-based RANSAC variant takes a set of point-pair
+        # correspondences (`corres`) instead of FPFH features, so it must not be
+        # passed `source_feature`/`target_feature`/`mutual_filter` (see issue #3).
+        if self.algorithm == ransac_correspondence:
+            corres = kwargs.get("correspondence_set", None)
+            if corres is None:
+                corres = self._match_features(_source_feature, _target_feature,
+                                              mutual_filter=kwargs.get("mutual_filter", True))
+            elif not isinstance(corres, o3d.utility.Vector2iVector):
+                corres = o3d.utility.Vector2iVector(np.asarray(corres, dtype=np.int32).reshape(-1, 2))
+            # noinspection PyTypeChecker
+            result = self.algorithm(source=_source,
+                                    target=_target,
+                                    corres=corres,
+                                    max_correspondence_distance=self.max_correspondence_distance,
+                                    estimation_method=self._estimation_method,
+                                    ransac_n=kwargs.get("ransac_n", self.ransac_n),
+                                    checkers=self._eval_checkers(**kwargs),
+                                    criteria=self.criteria)
+        else:
+            # noinspection PyTypeChecker
+            result = self.algorithm(source=_source,
+                                    target=_target,
+                                    source_feature=_source_feature,
+                                    target_feature=_target_feature,
+                                    mutual_filter=kwargs.get("mutual_filter", True),
+                                    max_correspondence_distance=self.max_correspondence_distance,
+                                    estimation_method=self._estimation_method,
+                                    ransac_n=kwargs.get("ransac_n", self.ransac_n),
+                                    checkers=self._eval_checkers(**kwargs),
+                                    criteria=self.criteria)
 
         runtime = time.time() - start
         logger.debug(f"{self.name} took {runtime} seconds.")

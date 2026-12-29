@@ -254,6 +254,15 @@ class TestRANSAC:
                             target_feature=target_feature)
         assert not np.allclose(result.transformation, np.eye(4))
 
+    def test_ransac_correspondence(self, global_data, ground_truth_world):
+        source, target = global_data
+        ransac = registration.RANSAC(algorithm=registration.ransac_correspondence,
+                                     max_iteration=2000,
+                                     max_correspondence_distance=1.0)
+        result = ransac.run(source=source, target=target)
+        assert result.fitness > 0
+        assert not np.allclose(result.transformation, np.eye(4))
+
     def test_ransac_multi_scale(self, global_data, ground_truth_world):
         source, target = global_data
         ransac = registration.RANSAC()
